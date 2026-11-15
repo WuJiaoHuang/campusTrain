@@ -12,6 +12,8 @@ public class EnrollmentVO {
 
     private Long trainingId;
 
+    private String trainingTitle;
+
     private Integer status;
 
     private LocalDateTime enrollTime;

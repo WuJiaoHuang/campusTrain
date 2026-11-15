@@ -5,6 +5,9 @@ import com.campustrain.trainingservice.mapper.TrainingMapper;
 import com.campustrain.trainingservice.service.InternalTrainingService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
+import java.util.List;
+import java.util.Collections;
+import com.campustrain.trainingservice.vo.TrainingTitleVO;
 
 @Service
 @RequiredArgsConstructor
@@ -31,5 +34,15 @@ public class InternalTrainingServiceImpl implements InternalTrainingService {
         if (trainingMapper.restoreEnrollment(trainingId) != 1) return false;
         trainingCacheService.evictDetail(trainingId);
         return true;
+    }
+
+    @Override
+    public List<TrainingTitleVO> getTrainingTitles(List<Long> trainingIds) {
+        if (trainingIds == null || trainingIds.isEmpty()) {
+            return Collections.emptyList();
+        }
+        return trainingMapper.selectBatchIds(trainingIds).stream()
+                .map(training -> new TrainingTitleVO(training.getId(), training.getTitle()))
+                .toList();
     }
 }

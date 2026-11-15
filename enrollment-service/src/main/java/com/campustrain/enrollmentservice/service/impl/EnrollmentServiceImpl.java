@@ -18,10 +18,15 @@ import com.campustrain.enrollmentservice.mapper.EnrollmentMapper;
 import com.campustrain.enrollmentservice.mq.OutboxService;
 import com.campustrain.enrollmentservice.remote.RemoteResult;
 import com.campustrain.enrollmentservice.remote.vo.RemoteTrainingEnrollmentCheckVO;
+import com.campustrain.enrollmentservice.remote.vo.RemoteTrainingTitleVO;
 import com.campustrain.enrollmentservice.remote.vo.RemoteUserVO;
 import com.campustrain.enrollmentservice.service.EnrollmentService;
 import feign.FeignException;
 import java.time.LocalDateTime;
+import java.util.Collections;
+import java.util.List;
+import java.util.Map;
+import java.util.stream.Collectors;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Supplier;
 import lombok.extern.slf4j.Slf4j;
@@ -209,13 +214,35 @@ public class EnrollmentServiceImpl extends ServiceImpl<EnrollmentMapper, Enrollm
                 .eq(status != null, Enrollment::getStatus, status)
                 .orderByDesc(Enrollment::getId));
         Page<EnrollmentVO> output = new Page<>(result.getCurrent(), result.getSize(), result.getTotal());
+        Map<Long, String> trainingTitles = loadTrainingTitles(result.getRecords());
         output.setRecords(result.getRecords().stream().map(item -> {
             EnrollmentVO vo = new EnrollmentVO();
             vo.setEnrollmentId(item.getId()); vo.setUserId(item.getUserId()); vo.setTrainingId(item.getTrainingId());
+            vo.setTrainingTitle(trainingTitles.get(item.getTrainingId()));
             vo.setStatus(item.getStatus()); vo.setEnrollTime(item.getEnrollTime()); vo.setCreateTime(item.getCreateTime());
             return vo;
         }).toList());
         return output;
+    }
+
+    private Map<Long, String> loadTrainingTitles(List<Enrollment> enrollments) {
+        List<Long> trainingIds = enrollments.stream().map(Enrollment::getTrainingId).distinct().toList();
+        if (trainingIds.isEmpty()) {
+            return Collections.emptyMap();
+        }
+        try {
+            RemoteResult<List<RemoteTrainingTitleVO>> result = trainingClient.getTrainingTitles(trainingIds);
+            if (result == null || !Integer.valueOf(SUCCESS_CODE).equals(result.getCode()) || result.getData() == null) {
+                log.warn("training title batch query unavailable, traceId={}, trainingCount={}", UserContext.getTraceId(), trainingIds.size());
+                return Collections.emptyMap();
+            }
+            return result.getData().stream().filter(item -> item != null && item.getTrainingId() != null)
+                    .collect(Collectors.toMap(RemoteTrainingTitleVO::getTrainingId, RemoteTrainingTitleVO::getTrainingTitle, (left, right) -> left));
+        } catch (Exception exception) {
+            log.warn("training title batch query failed, traceId={}, trainingCount={}", UserContext.getTraceId(), trainingIds.size());
+            log.debug("training title batch query detail", exception);
+            return Collections.emptyMap();
+        }
     }
 
     private void callCount(Supplier<RemoteResult<Void>> call, Long trainingId, boolean reservation) {

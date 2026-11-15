@@ -14,10 +14,13 @@ import com.campustrain.enrollmentservice.entity.Enrollment;
 import com.campustrain.enrollmentservice.exception.BusinessException;
 import com.campustrain.enrollmentservice.remote.RemoteResult;
 import com.campustrain.enrollmentservice.remote.vo.RemoteTrainingEnrollmentCheckVO;
+import com.campustrain.enrollmentservice.remote.vo.RemoteTrainingTitleVO;
 import com.campustrain.enrollmentservice.remote.vo.RemoteUserVO;
+import com.campustrain.enrollmentservice.vo.EnrollmentVO;
 import com.campustrain.enrollmentservice.service.impl.EnrollmentServiceImpl;
 import com.campustrain.enrollmentservice.mq.OutboxService;
 import java.time.LocalDateTime;
+import java.util.List;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -166,6 +169,34 @@ class Stage12EnrollmentTest {
         UserContext.set(1L, "ADMIN", "admin", "trace"); user.setRole("ADMIN"); training.setTeacherId(3L);
         assertEquals(0, service.getTrainingEnrollments(2L, 1, 10, null).getTotal());
         assertEquals(0, service.getMyEnrollments(1, 10, 1).getTotal());
+    }
+
+    @Test void myEnrollmentsIncludesTrainingTitleFromOneBatchCall() {
+        Page<Enrollment> records = new Page<>(1, 10, 1);
+        records.setRecords(List.of(record(1)));
+        doReturn(records).when(service).page(any(Page.class), any(Wrapper.class));
+        RemoteTrainingTitleVO title = new RemoteTrainingTitleVO();
+        title.setTrainingId(2L); title.setTrainingTitle("Java 微服务实战");
+        when(trainings.getTrainingTitles(anyList())).thenReturn(ok(List.of(title)));
+
+        EnrollmentVO result = service.getMyEnrollments(1, 10, null).getRecords().get(0);
+
+        assertEquals("Java 微服务实战", result.getTrainingTitle());
+        verify(trainings).getTrainingTitles(List.of(2L));
+    }
+
+    @Test void missingOrUnavailableTrainingTitleDoesNotFailList() {
+        Page<Enrollment> records = new Page<>(1, 10, 1);
+        records.setRecords(List.of(record(1)));
+        doReturn(records).when(service).page(any(Page.class), any(Wrapper.class));
+        when(trainings.getTrainingTitles(anyList())).thenReturn(ok(List.of()));
+
+        EnrollmentVO missingTitleResult = service.getMyEnrollments(1, 10, null).getRecords().get(0);
+
+        assertNull(missingTitleResult.getTrainingTitle());
+        when(trainings.getTrainingTitles(anyList())).thenThrow(new RuntimeException("training unavailable"));
+        EnrollmentVO unavailableResult = service.getMyEnrollments(1, 10, null).getRecords().get(0);
+        assertNull(unavailableResult.getTrainingTitle());
     }
 
     private Enrollment record(int status) {

@@ -16,6 +16,7 @@ public class TrainingClientFallbackFactory implements FallbackFactory<TrainingCl
                 log.error("training Feign fallback, traceId={}, userId={}, trainingId={}", UserContext.getTraceId(), UserContext.getUserId(), trainingId, cause);
                 return RemoteResult.unavailable("培训服务暂时不可用");
             }
+            @Override public RemoteResult<java.util.List<com.campustrain.enrollmentservice.remote.vo.RemoteTrainingTitleVO>> getTrainingTitles(java.util.List<Long> trainingIds) { return unavailable(null); }
             @Override public RemoteResult<com.campustrain.enrollmentservice.remote.vo.RemoteTrainingEnrollmentCheckVO> getTrainingEnrollmentCheck(Long trainingId) { return unavailable(trainingId); }
             @Override public RemoteResult<Void> incrementEnrollmentCount(Long trainingId) { return unavailable(trainingId); }
             @Override public RemoteResult<Void> decrementEnrollmentCount(Long trainingId) { return unavailable(trainingId); }

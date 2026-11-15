@@ -8,6 +8,8 @@ import com.campustrain.trainingservice.context.TraceIdContext;
 import com.campustrain.trainingservice.service.InternalTrainingService;
 import com.campustrain.trainingservice.service.TrainingService;
 import com.campustrain.trainingservice.vo.TrainingEnrollmentCheckVO;
+import com.campustrain.trainingservice.vo.TrainingTitleVO;
+import java.util.List;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.ResponseEntity;
@@ -65,5 +67,10 @@ public class InternalTrainingController {
             return Result.fail(400, "培训名额计数无法恢复");
         }
         return Result.success();
+    }
+
+    @PostMapping("/titles")
+    public Result<List<TrainingTitleVO>> getTrainingTitles(@org.springframework.web.bind.annotation.RequestBody List<Long> trainingIds) {
+        return Result.success(internalTrainingService.getTrainingTitles(trainingIds));
     }
 }
