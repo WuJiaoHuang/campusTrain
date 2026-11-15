@@ -1,62 +1,66 @@
-# Stage19：Docker Compose 全栈部署
+# CampusTrain 本地开发与基础设施部署
 
-## 部署范围
+## 当前架构
 
-Compose 启动 MySQL、Redis、Nacos、RabbitMQ、XXL-JOB Admin、Nginx，以及 `campus-gateway`、`auth-service`、`user-service`、`training-service`、`enrollment-service`、`learning-service`、`growth-service`、`community-service`。所有容器加入 `campustrain-net`。浏览器业务入口为 `http://<VM_IP>/`（Nginx 80 → Gateway 8080）；业务容器不映射宿主机端口。管理入口：Nacos 8848、RabbitMQ Management 15672、XXL-JOB Admin 8089。MySQL/Redis 的宿主机绑定地址由 `.env` 控制，生产环境不要对公网开放。
+`docker-compose.yml` 只管理 Linux 虚拟机上的 MySQL、Redis、Nacos、RabbitMQ 和 XXL-JOB Admin。8 个 Java 服务在 Windows 本地各运行一个实例：Gateway 8080、user-service 8081、training-service 8082、enrollment-service 8083、auth-service 8084、learning-service 8087、growth-service 8088、community-service 8090。
 
-## 前置条件与一键启动
+Windows 服务通过虚拟机 IP 访问中间件；Feign 和 Gateway 仍通过 Nacos 服务发现调用。Prometheus、Grafana、Nginx 和 Java 服务容器不属于当前 Compose。Sentinel Dashboard 可独立运行，Dashboard 不可用不会阻止业务服务启动；规则继续由 Nacos Sentinel datasource 加载。
 
-Linux VM 安装 Docker Engine、Compose V2，预留足够的内存和磁盘空间；本项目 8 个 Java 进程与基础设施同机运行，低内存机器启动会很慢。当前使用绑定式命名卷，首次部署前执行 `sudo mkdir -p /root/mysql/data /root/redis/data`，或在 `.env` 中改为已有数据目录；先核对路径，避免意外启动一个空数据库。再执行 `mvn clean package -DskipTests` 产生八个可执行 JAR；Dockerfile 使用 Java 17 JRE，只复制 JAR，不包含源码或 Maven 缓存。复制 `.env.example` 为 `.env`，填写 MySQL、Redis、RabbitMQ、JWT、OSS 和 XXL-JOB 的真实环境值；`.env` 已被 Git 忽略。`OSS_ACCESS_KEY_ID`、`OSS_ACCESS_KEY_SECRET` 只通过容器环境变量注入，不进入镜像。`JAVA_OPTS` 可调 JVM 内存。
+## 虚拟机基础设施
+
+在虚拟机项目目录准备被 Git 忽略的 `.env`，其中的密码必须与现有数据卷一致。为允许 Windows 访问，`MYSQL_BIND_IP` 和 `REDIS_BIND_IP` 应设置为虚拟机内网地址或 `0.0.0.0`，并通过防火墙限制只允许可信内网访问，不能暴露到公网。
 
 ```bash
 docker compose config --quiet
-docker compose build
-docker compose up -d
+docker compose up -d mysql redis nacos rabbitmq xxl-job-admin
 docker compose ps
-docker compose logs -f --tail=100 campus-gateway
 ```
 
-日常重启使用 `docker compose restart`；停止使用 `docker compose down`。不要加 `-v`，也不要运行 `docker volume prune` 或 `docker system prune -a`。旧手工容器占用相同端口时，先备份并安全停止旧容器；不要删除原容器或数据卷。
+MySQL 数据目录、Redis 数据目录和 RabbitMQ 外部卷继续复用现有持久化数据。`deploy/mysql/init/` 只会在空 MySQL 数据目录首次初始化时运行。禁止使用 `docker compose down -v`、`docker volume prune` 或删除业务数据目录。
 
-## 数据和初始化
+## Windows 本地启动
 
-MySQL 数据卷 `campustrain-mysql-data` 在当前 VM 绑定到现有 `/root/mysql/data`，Redis 数据卷 `campustrain-redis-data` 绑定到 `/root/redis/data`，RabbitMQ 的 Compose 卷别名 `campustrain-rabbitmq-data` 指向现有 `rabbitmq-data`。实际路径可通过 `.env` 中 `MYSQL_DATA_PATH`、`REDIS_DATA_PATH` 调整；迁移旧环境前必须核对 Docker volume 与原数据目录。Nacos 配置和 XXL-JOB 任务保存在 MySQL 的 `nacos`、`xxl_job` 库；它们的日志另用命名卷保存。Redis 开启 AOF，RabbitMQ 使用持久卷。
+先设置本地进程需要的环境变量。当前各模块通过 `spring.config.import` 读取项目根目录被 Git 忽略的 `.env`；从模块目录启动时会读取父目录文件。也可以使用 PowerShell 或 IDEA Run Configuration 注入同名环境变量，操作系统环境变量优先级更高。不要把真实密码、JWT Secret 或 OSS AccessKey 写入源码。
 
-`deploy/mysql/init/` 只在**空的 MySQL 数据目录首次初始化**时运行：创建业务库及表、Nacos 2.1.0 和 XXL-JOB 3.4.1 所需表。不会自动运行 Stage13 的破坏性重置数据脚本；业务测试数据需单独按对应阶段文档导入。已有数据库目录不会重新执行这些初始化脚本。正式切换前应备份 MySQL/Redis/RabbitMQ，并确认 Nacos/XXL-JOB 使用原有数据库。
+关键连接变量：
 
-## 容器寻址与健康检查
+- `MYSQL_HOST`、`MYSQL_PORT`、`MYSQL_USERNAME`、`MYSQL_PASSWORD`
+- `REDIS_HOST`、`REDIS_PORT`、`REDIS_PASSWORD`
+- `NACOS_HOST`、`NACOS_PORT`、`NACOS_CONFIG_NAMESPACE`
+- `RABBITMQ_HOST`、`RABBITMQ_PORT`、`RABBITMQ_USERNAME`、`RABBITMQ_PASSWORD`
+- `JWT_SECRET`
+- `SENTINEL_DASHBOARD`
+- `XXL_JOB_ADMIN_ADDRESSES`、`XXL_JOB_ACCESS_TOKEN`、`XXL_JOB_EXECUTOR_IP`
+- `OSS_ACCESS_KEY_ID`、`OSS_ACCESS_KEY_SECRET`
 
-Compose 将 `MYSQL_HOST=mysql`、`REDIS_HOST=redis`、`NACOS_HOST=nacos`、`RABBITMQ_HOST=rabbitmq`、`XXL_JOB_ADMIN_ADDRESSES=http://xxl-job-admin:8080` 注入业务容器。Docker 内建 DNS 将服务名解析为同一网络中的容器地址；Feign 继续使用 Nacos 服务名发现。Nginx 使用 Docker DNS `127.0.0.11` 动态解析 Gateway，容器重建换 IP 后无需改配置。容器内不要使用 VM IP 来访问这些组件。Sentinel Dashboard 不属于本 Stage 的 Compose 范围，配置可通过 `SENTINEL_DASHBOARD` 指向宿主机现有 Dashboard。
+构建并按依赖顺序启动：
 
-MySQL、Redis、Nacos、RabbitMQ、XXL-JOB Admin 和业务服务均有健康检查，业务服务使用 `/actuator/health`。低内存双核 VM 的冷启动可能需数分钟，因此应用健康检查设有 600 秒启动宽限期。`depends_on` 只控制启动顺序；配置 `condition: service_healthy` 才能等待初始健康，运行时依赖仍可能故障，需查看应用日志和重试结果。RabbitMQ 健康检查探测 AMQP 5672 端口，避免资源紧张时 Erlang CLI 探针超时；业务消息可用性另通过实际发布/消费验证。
-
-## 多实例与恢复
-
-```bash
-docker compose up -d --scale training-service=3
-docker compose ps training-service
+```powershell
+mvn clean package -DskipTests
+java -jar user-service/target/user-service-*.jar
+java -jar training-service/target/training-service-*.jar
+java -jar enrollment-service/target/enrollment-service-*.jar
+java -jar auth-service/target/auth-service-*.jar
+java -jar learning-service/target/learning-service-*.jar
+java -jar growth-service/target/growth-service-*.jar
+java -jar community-service/target/community-service-*.jar
+java -jar campus-gateway/target/campus-gateway-*.jar
 ```
 
-三个 training 容器各监听内部 8082，Nacos 注册三个实例，不映射宿主机 8082。可暂停其中一个容器并经 Nginx 重试详情和报名，确认 LoadBalancer/Feign 可切换；之后恢复容器。扩容与恢复后检查 Nacos 实例列表及健康状态。
+通配符仅表示选择当前模块生成的可执行 JAR；PowerShell 自动化启动时应解析出唯一 JAR 后再传给 `java -jar`。启动完成后在 Nacos 中确认每个服务只有一个健康实例，并通过 `http://localhost:8080` 统一访问业务接口。
 
-持久化验证：记录业务表、Redis 键和 RabbitMQ durable 队列状态，执行 `docker compose restart mysql redis rabbitmq`，服务恢复健康后再次核对。RabbitMQ 管理台可检查 exchange、queue、DLQ；XXL-JOB Admin 在 8089 查看 `campustrain-growth-executor` 注册及任务执行。Nacos 在 8848 核对 Config 和 Discovery。
+## 健康检查与故障排查
 
-## 业务验收与常见故障
+逐个检查各服务的 `/actuator/health`，并确认 MySQL、Redis、Nacos、RabbitMQ 和 XXL-JOB Admin 可从 Windows 访问。Nacos Config 使用 namespace `campustrain-dev`（实际 namespace ID 以当前环境为准）、group `CAMPUS_TRAIN`；Discovery 使用项目现有 group。不要覆盖与本次清理无关的 DataId。
 
-通过 `http://<VM_IP>/auth/login` 登录，再通过同一 Nginx 入口依次访问培训详情、报名、学习开始/进度、积分排行和 Stage18 社区接口。OSS 保持私有：training-service 在容器内生成临时上传/播放 URL，播放 URL 的实际 HTTP GET 应成功；不要在日志或报告中输出带签名 URL。
+如果服务无法启动，优先检查环境变量是否传入、虚拟机端口监听/防火墙、Nacos 配置加载日志和同端口残留进程。Sentinel Dashboard 连接失败只影响控制台观察，不应导致业务服务启动失败。正常 traceId、业务日志、Sentinel 429/503、Feign fallback、RabbitMQ 可靠投递和 XXL-JOB 任务能力全部保留。
 
-若容器启动慢，先看 `docker compose ps`，再用 `docker compose logs --tail=100 <service>` 定位。`unhealthy` 时检查容器内监听端口、依赖健康和内存/交换分区；Nacos Config 获取失败时核对 namespace ID、group 和 MySQL 中配置；RabbitMQ 连接失败时核对旧 volume 的节点 hostname、vhost 与权限；MySQL 初始化未执行时核对数据目录是否已有数据；OSS 403 时核对 Bucket ACL、AccessKey 权限和有效期。当前 VM 使用 CentOS 7 的 Linux 3.10 内核，较新的 `nginx:alpine` 镜像在默认 seccomp 下写 PID 文件会报 `Operation not permitted`，因此 Compose 固定使用实测可启动的 `nginx:1.24-alpine`。不要通过删除卷来修复启动问题。
+## 2026-11-15 本地开发架构验收
 
-Stage19 只做 Compose 部署与健康检查，不增加 Stage20 指标监控。
-
-## 2026-11-01 虚拟机实测
-
-当前 VM 为 CentOS 7 / Linux 3.10、2 vCPU、约 3.7 GiB RAM。保留原 MySQL/Redis/RabbitMQ 数据目录和卷切换到 Compose；切换前备份了八个数据库。八个业务镜像 `docker compose build --parallel` 成功，全部服务最终在 `docker compose ps` 中为 healthy。初次启动和三实例冷启动在这台小 VM 上耗时数分钟；业务访问应在健康检查通过后开始。通过 Nginx 80 入口，匿名培训请求返回 401，student04 登录、培训 16001 详情/目录、报名、视频课时 16003 开始学习和进度 90 秒均成功；私有 OSS 临时播放 URL 的实际 GET 返回 200、`video/mp4`，临时上传 URL 也成功生成。学习 Outbox 为 SENT，`points_flow` 与 `points_account` 写入 10 分，Redis 总榜和 2026-11 月榜可查询；Stage18 问答列表返回 200。
-
-MySQL、Redis、RabbitMQ 分别执行过 `docker compose restart`。重启后培训人数、有效报名、学习记录、积分账户、Redis 总榜分数仍在；三个业务 MQ 队列均为 durable 且有消费者。RabbitMQ 重启后新完成一个图文课时，积分从 10 增到 20，验证了新的 `learning.completed` 消费链。XXL-JOB Admin 可访问，`campustrain-growth-executor` 以 `http://growth-service:9998/` 注册；高负载时首次手工触发管理台回执超时（trigger=500），执行器实际完成；缩回单实例后重试，任务日志的 trigger/handle 均为 200，2026-10 历史排名仍为 5 条，重复执行未增加记录。
-
-`docker compose up -d --scale training-service=3` 后，Nacos 实测三个健康实例；停止一个 training 容器后 Nacos 降为两个健康实例，Gateway 培训详情仍返回 200，报名依赖再次请求成功。三实例全栈对该 VM 的内存压力很高，测试中出现过一次 Nginx 60 秒 504，后端约 25 秒后才完成报名，说明客户端超时后的结果未知窗口仍存在。Nginx 开发环境代理读取超时已调到 120 秒；测试产生的两个额外报名已通过取消接口清理，培训 16001 的 `enrolled_count` 与有效报名数均恢复为 2。当前部署已缩回一个 training 实例以适配这台 VM；三实例是已验证的扩容能力，不代表这台 VM 可承载三实例下的稳定压测。Sentinel Dashboard 测试结束后已恢复访问。
-
-已停用的五个手工基础设施容器在确认数据复用后移除，并清理无引用镜像/构建缓存；未删除业务数据卷。低内存 VM 不适合作为三实例长期运行环境；实际生产容量仍需在更充足的 CPU/RAM 拓扑下测量。旧 RabbitMQ 数据卷中还保留历史已弃用的学习审计队列消息，本次迁移不清理其数据。
-
-安全检查发现旧 auth-service/Gateway 配置中曾有公开的 JWT 开发默认值，Stage19 已移除该默认值并要求 `JWT_SECRET` 从环境变量注入。本地与 VM 的私有 `.env` 已轮换该开发密钥，旧登录 Token 因此失效，需要重新登录；任何曾在其他环境复用旧值的部署也应单独轮换。
+- 虚拟机只保留 MySQL、Redis、Nacos、RabbitMQ、XXL-JOB Admin 5 个 healthy 容器；原 8 个 Java 服务、Prometheus、Grafana、Nginx 和旧独立 Prometheus 容器已定向删除。
+- 删除了已停用的监控卷、无引用匿名卷、旧 Java/监控镜像、无用网络和构建缓存；保留 MySQL、Redis、RabbitMQ、Nacos、XXL-JOB 使用中的 5 个数据卷。根分区使用率由 88% 降至 76%。
+- Windows 本地 8 个 Java 服务均以单实例启动，`/actuator/health` 全部为 `UP`；Nacos 每个服务恰好注册 1 个健康实例，旧容器实例为 0。
+- `campustrain-common-dev.yaml` 和 `training-service-dev.yaml` 已同步到 Nacos 并读回确认与 Git 一致；公共配置只暴露 health，training 配置不再包含 OSS 人为故障开关。Sentinel Flow/Degrade 独立 DataId 未修改。
+- 登录、JWT/Gateway 身份透传、培训详情/目录、重新报名/我的报名/取消、私有 OSS 播放、学习进度与刷盘、成长榜、社区点赞/取消点赞均完成真实调用。报名列表返回 `trainingTitle`，取消后 `training.enrolled_count` 与有效报名数一致。
+- 报名 Outbox 为 SENT，通知消费者已写 `notification_record`；RabbitMQ 业务队列消费者在线且无积压。XXL-JOB 执行器从 Windows 注册，Admin 真实触发排行榜重建后 trigger/handle 均为 200。
+- Sentinel 实测：`auth-login` 20 并发得到 8 个 HTTP 200 和 12 个 HTTP 429，随后恢复；training-detail 异常注入得到 5 个 500 和 5 个 503，关闭注入并等待熔断窗口后恢复 200；停止 training-service 时 Enrollment Feign fallback 返回 HTTP 503 且未写报名。

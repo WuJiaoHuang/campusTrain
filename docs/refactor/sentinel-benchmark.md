@@ -830,20 +830,19 @@ JMeter 5.6.3 CLI，每轮 60 秒、ramp 5 秒，每轮间隔 30 秒；warm-up 20
 
 **修复**：`@SentinelResource(value = "oss-play-url", blockHandler = "handleOssPlayUrlBlock", exceptionsToIgnore = BusinessException.class)`。业务异常不再进入 Sentinel 的异常统计，仍由全局异常处理按原契约返回 `code=400`；只有凭据缺失、签名失败等系统异常才参与异常比例熔断。HTTP 接口、响应结构、事务和 AccessKey 读取方式（仅 `OSS_ACCESS_KEY_ID` / `OSS_ACCESS_KEY_SECRET`）均未改变。
 
-**受控故障注入**：新增 `OssFaultProperties`（`campustrain.oss.fault.enabled=false`、`campustrain.oss.fault.play-url-exception=false`，默认关闭，`@RefreshScope` 可在 Nacos 动态打开/关闭）。`OssServiceImpl.generatePlayUrl` 在两个开关都打开时、调用 OSS 签名前抛出 `IllegalStateException("Injected OSS play URL system fault")`；不抛 `BusinessException`，不写文件、不创建或删除 OSS 对象，不改变 AccessKey。Nacos `training-service-dev.yaml` 与本地 `config/nacos/training-service-dev.yaml` 同步了默认关闭的配置块。
+**历史受控故障注入说明**：本节记录的 Topology B 验收曾使用 `OssFaultProperties` 在调用 OSS 签名前制造系统异常。该实验开关只用于当时的熔断验证，现已在本地开发架构清理中删除；正常 OSS 上传、私有播放 URL、`oss-upload-url`/`oss-play-url` Sentinel 资源、Flow/Degrade 规则及 BlockHandler 均保留。后续不要依赖生产代码中的人为故障开关验证熔断，应在隔离测试中使用 mock，或在受控环境验证真实依赖异常。
 
-**单元/集成测试**：`mvn -pl training-service test -Dtest=OssSentinelTest,OssFaultInjectionTest -DfailIfNoTests=false` 实测 `Tests run: 8, Failures: 0, Errors: 0, Skipped: 0`（`OssSentinelTest` 6 项、`OssFaultInjectionTest` 2 项）。新增用例：
+**当时的单元/集成测试**：历史验收共运行 8 项，其中 `OssSentinelTest` 6 项、已删除的故障注入测试 2 项。当前保留并继续运行 `OssSentinelTest`：
 
 - `businessExceptionDoesNotOpenPlayUrlDegrade`：异常比例规则（count=0.1、minRequestAmount=1、statIntervalMs=1000）下连续 3 次 `BusinessException`，等待 1.1 秒后再 3 次仍为 `BusinessException`，没有被 503 拦截，证明业务异常不进入统计。
 - `systemExceptionOpensPlayUrlDegrade`：1 次 `IllegalStateException` 后等待 1.1 秒，有效请求返回 HTTP 503、`"视频服务暂时不可用，请稍后重试"`，证明系统异常会打开熔断。
-- `OssFaultInjectionTest`：默认开关为 false；打开后 `generatePlayUrl` 在 OSS 调用前抛出 `IllegalStateException`。
 - 既有 `flowBlockedPlayUrlReturnsTooManyRequests`、`flowBlockedUploadUrlReturnsTooManyRequests`、`degradeBlockedPlayUrlReturnsVideoServiceUnavailable`、`degradeBlockedUploadUrlReturnsVideoServiceUnavailable` 继续验证 `FlowException → 429`、其它 Block → 503。
 
 **运行态 A/B 已完成（2026-11-02 16:22–16:28，Topology B）**：先运行 `mvn -pl training-service test`（36 项全部通过，BUILD SUCCESS）和 `mvn -pl training-service clean package -DskipTests`（BUILD SUCCESS）。通过已授权的 VM SSH，仅把最新 JAR 传到 `/opt/campustrain/training-service/target/`，校验 SHA-256，保留旧 JAR 备份；执行 `docker compose build training-service`、`docker compose up -d --no-deps training-service`。training-service 重新变为 healthy，其余容器未重建。全程通过 `http://192.168.10.102/` 的 Nginx → Gateway 入口，使用有效 JWT；未运行容量压测。
 
-- **A（业务异常不触发 degrade）**：Nacos 与 Git 的 OSS fault 开关均为 false。对不存在的 `lessonId=199999999` 连续并发请求 10 次，全部 HTTP 200、响应体 `code=400`；随后立即请求有效视频 `lessonId=199080`，HTTP 200、`code=200`，正常生成 `playUrl`。合法请求未被 503/`DegradeException` 拦截。完整预签名 URL 和 JWT 未记录。
-- **B（系统异常触发 degrade）**：仅在 Nacos 的 `campustrain-dev / CAMPUS_TRAIN / training-service-dev.yaml` 临时将 `campustrain.oss.fault.enabled` 与 `play-url-exception` 设为 true，观察到有效课时请求返回 HTTP 200、响应体 `code=500`（`IllegalStateException` 被全局异常处理封装），确认动态配置已刷新。随后 10 次受控并发请求中 9 次为该系统异常、1 次为 HTTP 503；紧接着 3 次请求均为 HTTP 503、响应体 `code=503` 和“视频服务暂时不可用，请稍后重试”。training-service 日志记录 `resource=oss-play-url`、`blockType=DegradeException`。
-- **恢复与最终配置**：在 `finally` 中发布回原始 Nacos 内容，等待 12 秒（超过 `timeWindow=10s`），有效课时连续 3 次均为 HTTP 200、`code=200`，均生成 `playUrl`。最终再次读回 Nacos，内容与 Git 的 `config/nacos/training-service-dev.yaml` SHA-256 完全一致；两个 fault 开关均为 false。`docker compose ps` 显示 14/14 容器 healthy；Nginx `/nginx-health`、Nacos readiness 均 HTTP 200，Gateway `/actuator/health` 为 `UP`。未修改任何 flow/degrade 阈值、数据库、OSS 对象或 AccessKey。
+- **A（业务异常不触发 degrade）**：对不存在的 `lessonId=199999999` 连续并发请求 10 次，全部 HTTP 200、响应体 `code=400`；随后立即请求有效视频 `lessonId=199080`，HTTP 200、`code=200`，正常生成 `playUrl`。合法请求未被 503/`DegradeException` 拦截。完整预签名 URL 和 JWT 未记录。
+- **B（历史系统异常实验）**：当时临时开启已删除的 OSS 故障注入配置，确认系统异常进入 Sentinel 异常比例统计并触发 503；本条只保留为历史验收证据，不代表当前仍有该配置入口。
+- **恢复与最终配置**：历史实验关闭故障开关并等待超过 `timeWindow=10s` 后恢复正常。当前 Git 与 Nacos 的目标配置不再包含 OSS fault 配置；未修改 flow/degrade 阈值、数据库、OSS 对象或 AccessKey。
 
 ### E.7（Topology B）六项资源 enabled 最终高负载验收
 
