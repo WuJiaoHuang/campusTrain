@@ -1,0 +1,231 @@
+import { create } from 'zustand'
+import { chat, confirm } from '../api/agent'
+import { allEnrollments } from '../api/campus'
+import type { AgentResponse, PendingAction } from '../api/types'
+import { refreshBusiness } from '../lib/query'
+import { useAuth } from './auth'
+
+type Result = 'submitting' | 'checking' | 'verified' | 'rejected' | 'failed' | 'uncertain'
+export interface Message {
+  id: string
+  text: string
+  role: 'user' | 'assistant'
+  response?: AgentResponse
+}
+export interface Session {
+  id: string
+  title: string
+  messages: Message[]
+  results: Record<string, Result>
+}
+interface ChatState {
+  active: string | null
+  sessions: Session[]
+  busy: Record<string, boolean>
+  errors: Record<string, string>
+  drafts: Record<string, string>
+}
+const initial: ChatState = { active: null, sessions: [], busy: {}, errors: {}, drafts: {} }
+export const useChat = create<ChatState>(() => initial)
+const storageKey = (id: number) => `campusweb.chat.${id}`
+let owner = useAuth.getState().login?.userId
+
+function restore() {
+  if (owner === undefined) return initial
+  try {
+    const raw = localStorage.getItem(storageKey(owner))
+    if (!raw) return initial
+    const saved = JSON.parse(raw) as Pick<ChatState, 'active' | 'sessions'>
+    return {
+      ...initial,
+      active: saved.active,
+      sessions: saved.sessions.map((session) => ({
+        ...session,
+        results: Object.fromEntries(Object.entries(session.results).map(([id, value]) => [
+          id, value === 'submitting' || value === 'checking' ? 'uncertain' : value,
+        ])),
+      })),
+    }
+  } catch {
+    return initial
+  }
+}
+
+useChat.setState(restore())
+useChat.subscribe(({ active, sessions }, previous) => {
+  if (owner === undefined || (active === previous.active && sessions === previous.sessions)) return
+  try {
+    localStorage.setItem(storageKey(owner), JSON.stringify({ active, sessions }))
+  } catch {
+    // Chat stays available in memory when the browser disables local storage.
+  }
+})
+useAuth.subscribe((state, previous) => {
+  if (state.login?.token === previous.login?.token) return
+  if (owner !== undefined) {
+    try {
+      localStorage.removeItem(storageKey(owner))
+    } catch {
+      // In-memory state is cleared even when storage is unavailable.
+    }
+  }
+  owner = state.login?.userId
+  useChat.setState(restore())
+})
+window.addEventListener('storage', (event) => {
+  if (owner !== undefined && event.key === storageKey(owner) && event.newValue === null) {
+    useChat.setState(initial)
+    useAuth.getState().signOut()
+  }
+})
+
+export function newSession() {
+  const id = crypto.randomUUID()
+  useChat.setState((state) => ({
+    active: id,
+    sessions: [{ id, title: '新会话', messages: [], results: {} }, ...state.sessions],
+  }))
+  return id
+}
+export const selectSession = (active: string) => useChat.setState({ active })
+export const setDraft = (id: string, text: string) =>
+  useChat.setState((state) => ({ drafts: { ...state.drafts, [id]: text } }))
+
+function editSession(id: string, edit: (session: Session) => Session) {
+  useChat.setState((state) => ({ sessions: state.sessions.map((session) => session.id === id ? edit(session) : session) }))
+}
+export function renameSession(id: string, title: string) {
+  editSession(id, (session) => ({ ...session, title }))
+}
+export function deleteSession(id: string) {
+  useChat.setState((state) => {
+    if (state.busy[id]) return state
+    const sessions = state.sessions.filter((session) => session.id !== id)
+    return { sessions, active: state.active === id ? sessions[0]?.id ?? null : state.active }
+  })
+}
+function append(id: string, message: Omit<Message, 'id'>) {
+  editSession(id, (session) => ({
+    ...session,
+    title: session.messages.length === 0 && session.title === '新会话' && message.role === 'user'
+      ? message.text.trim().slice(0, 30)
+      : session.title,
+    messages: [...session.messages, { ...message, id: crypto.randomUUID() }],
+  }))
+}
+function setBusy(id: string, busy: boolean) {
+  useChat.setState((state) => ({ busy: { ...state.busy, [id]: busy } }))
+}
+function setError(id: string, error: string) {
+  useChat.setState((state) => ({ errors: { ...state.errors, [id]: error } }))
+}
+function setResult(id: string, action: PendingAction, result: Result) {
+  editSession(id, (session) => ({ ...session, results: { ...session.results, [action.operation_id]: result } }))
+}
+function requestOwner() {
+  return useAuth.getState().login?.token
+}
+export function pendingAction(session: Session | undefined) {
+  return session?.messages.findLast((message) =>
+    message.response?.status === 'pending_confirmation' && message.response.pending_action
+    && !session.results[message.response.pending_action.operation_id],
+  )?.response?.pending_action
+}
+
+export async function sendMessage(id: string, text: string, resync = false) {
+  const state = useChat.getState()
+  const session = state.sessions.find((entry) => entry.id === id)
+  const token = requestOwner()
+  if (!token || !session || state.busy[id] || pendingAction(session) || !text.trim()) return
+  setBusy(id, true)
+  setError(id, '')
+  if (!resync) {
+    append(id, { role: 'user', text })
+    setDraft(id, '')
+  }
+  try {
+    const response = await chat(id, text)
+    if (requestOwner() !== token) return
+    if (response.session_id !== id) throw new Error('助手返回了其他会话的响应，请重新发送。')
+    const action = response.pending_action
+    const existing = action && session.messages.some((message) =>
+      message.response?.pending_action?.operation_id === action.operation_id,
+    )
+    if (existing && resync && action.status === 'PREPARED' && session.results[action.operation_id] === 'uncertain') {
+      editSession(id, (entry) => {
+        const results = { ...entry.results }
+        delete results[action.operation_id]
+        return { ...entry, results }
+      })
+    }
+    append(id, { role: 'assistant', text: response.answer, response: existing ? { ...response, pending_action: undefined } : response })
+  } catch (error) {
+    if (requestOwner() === token) {
+      setDraft(id, resync ? '' : text)
+      setError(id, `${error instanceof Error ? error.message : '请求失败'} 可检查状态后手动重试。`)
+    }
+  } finally {
+    if (requestOwner() === token) setBusy(id, false)
+  }
+}
+
+async function observeOutcome(action: PendingAction) {
+  const records = await allEnrollments()
+  if (action.operation === 'create_enrollment') {
+    return records.some((record) => record.trainingId === action.training_id && record.status === 1)
+  }
+  return records.some((record) => record.enrollmentId === action.enrollment.enrollmentId && record.status === 0)
+}
+
+export async function resolveAction(id: string, action: PendingAction, approved: boolean) {
+  const { sessions, busy } = useChat.getState()
+  const session = sessions.find((item) => item.id === id)
+  const token = requestOwner()
+  if (!token || !session || busy[id] || pendingAction(session)?.operation_id !== action.operation_id) return
+  setBusy(id, true)
+  setResult(id, action, 'submitting')
+  setError(id, '')
+  let outcome: Result = 'uncertain'
+  try {
+    const response = await confirm(id, action.operation_id, approved)
+    if (requestOwner() !== token) return
+    if (response.session_id !== id) throw new Error('确认响应的会话不匹配。')
+    append(id, { role: 'assistant', text: response.answer, response })
+    const result = response.operation_result
+    if (result && result.operation_id !== action.operation_id) throw new Error('确认响应的操作编号不匹配。')
+    if (result?.status === 'REJECTED' || (!result && !approved && !response.pending_action)) outcome = 'rejected'
+    if (result?.status === 'FAILED') outcome = 'failed'
+    if (approved && outcome === 'uncertain' && !response.pending_action && await observeOutcome(action)) outcome = 'verified'
+  } catch (error) {
+    if (requestOwner() === token) {
+      setError(id, `${error instanceof Error ? error.message : '确认请求异常'} 请查看报名记录或核实状态。`)
+    }
+  } finally {
+    if (requestOwner() === token) {
+      setResult(id, action, outcome)
+      void refreshBusiness()
+      setBusy(id, false)
+    }
+  }
+}
+
+export async function recheckAction(id: string, action: PendingAction) {
+  const state = useChat.getState()
+  const session = state.sessions.find((item) => item.id === id)
+  const token = requestOwner()
+  if (!token || state.busy[id] || session?.results[action.operation_id] !== 'uncertain') return
+  setBusy(id, true)
+  setResult(id, action, 'checking')
+  let verified = false
+  try {
+    verified = await observeOutcome(action)
+  } catch {
+    if (requestOwner() === token) setError(id, '暂时无法读取报名状态，请稍后核实。')
+  } finally {
+    if (requestOwner() === token) {
+      setResult(id, action, verified ? 'verified' : 'uncertain')
+      void refreshBusiness()
+      setBusy(id, false)
+    }
+  }
+}
