@@ -1,11 +1,15 @@
 import { create } from 'zustand'
-import { chat, confirm } from '../api/agent'
+import { chat, confirm, operationStatus } from '../api/agent'
 import { allEnrollments } from '../api/campus'
 import type { AgentResponse, PendingAction } from '../api/types'
 import { refreshBusiness } from '../lib/query'
 import { useAuth } from './auth'
 
-type Result = 'submitting' | 'checking' | 'verified' | 'rejected' | 'failed' | 'uncertain'
+type Result = 'submitting' | 'checking' | 'executing' | 'verified' | 'rejected' | 'failed' | 'expired' | 'uncertain'
+const operationResults: Partial<Record<NonNullable<AgentResponse['operation_result']>['status'], Result>> = {
+  CONFIRMED: 'executing', EXECUTING: 'executing', SUCCEEDED: 'verified',
+  FAILED: 'failed', REJECTED: 'rejected', EXPIRED: 'expired', UNCERTAIN: 'uncertain',
+}
 export interface Message {
   id: string
   text: string
@@ -119,8 +123,13 @@ function setBusy(id: string, busy: boolean) {
 function setError(id: string, error: string) {
   useChat.setState((state) => ({ errors: { ...state.errors, [id]: error } }))
 }
-function setResult(id: string, action: PendingAction, result: Result) {
-  editSession(id, (session) => ({ ...session, results: { ...session.results, [action.operation_id]: result } }))
+function setResult(id: string, operationId: string, result?: Result) {
+  editSession(id, (session) => {
+    const results = { ...session.results }
+    if (result) results[operationId] = result
+    else delete results[operationId]
+    return { ...session, results }
+  })
 }
 function requestOwner() {
   return useAuth.getState().login?.token
@@ -132,36 +141,37 @@ export function pendingAction(session: Session | undefined) {
   )?.response?.pending_action
 }
 
-export async function sendMessage(id: string, text: string, resync = false) {
+function displayResponse(id: string, response: AgentResponse, recovered = false) {
+  const session = useChat.getState().sessions.find((entry) => entry.id === id)
+  const action = response.pending_action
+  const existing = action && session?.messages.some((message) =>
+    message.response?.pending_action?.operation_id === action.operation_id,
+  )
+  const result = response.operation_result
+  if (result) {
+    const state = operationResults[result.status]
+    if (state || (recovered && result.status === 'PREPARED')) setResult(id, result.operation_id, state)
+  }
+  append(id, { role: 'assistant', text: response.answer, response: existing ? { ...response, pending_action: undefined } : response })
+}
+
+export async function sendMessage(id: string, text: string) {
   const state = useChat.getState()
   const session = state.sessions.find((entry) => entry.id === id)
   const token = requestOwner()
   if (!token || !session || state.busy[id] || pendingAction(session) || !text.trim()) return
   setBusy(id, true)
   setError(id, '')
-  if (!resync) {
-    append(id, { role: 'user', text })
-    setDraft(id, '')
-  }
+  append(id, { role: 'user', text })
+  setDraft(id, '')
   try {
     const response = await chat(id, text)
     if (requestOwner() !== token) return
     if (response.session_id !== id) throw new Error('助手返回了其他会话的响应，请重新发送。')
-    const action = response.pending_action
-    const existing = action && session.messages.some((message) =>
-      message.response?.pending_action?.operation_id === action.operation_id,
-    )
-    if (existing && resync && action.status === 'PREPARED' && session.results[action.operation_id] === 'uncertain') {
-      editSession(id, (entry) => {
-        const results = { ...entry.results }
-        delete results[action.operation_id]
-        return { ...entry, results }
-      })
-    }
-    append(id, { role: 'assistant', text: response.answer, response: existing ? { ...response, pending_action: undefined } : response })
+    displayResponse(id, response)
   } catch (error) {
     if (requestOwner() === token) {
-      setDraft(id, resync ? '' : text)
+      setDraft(id, text)
       setError(id, `${error instanceof Error ? error.message : '请求失败'} 可检查状态后手动重试。`)
     }
   } finally {
@@ -183,29 +193,50 @@ export async function resolveAction(id: string, action: PendingAction, approved:
   const token = requestOwner()
   if (!token || !session || busy[id] || pendingAction(session)?.operation_id !== action.operation_id) return
   setBusy(id, true)
-  setResult(id, action, 'submitting')
+  setResult(id, action.operation_id, 'submitting')
   setError(id, '')
   let outcome: Result = 'uncertain'
   try {
     const response = await confirm(id, action.operation_id, approved)
     if (requestOwner() !== token) return
     if (response.session_id !== id) throw new Error('确认响应的会话不匹配。')
-    append(id, { role: 'assistant', text: response.answer, response })
     const result = response.operation_result
     if (result && result.operation_id !== action.operation_id) throw new Error('确认响应的操作编号不匹配。')
-    if (result?.status === 'REJECTED' || (!result && !approved && !response.pending_action)) outcome = 'rejected'
-    if (result?.status === 'FAILED') outcome = 'failed'
-    if (approved && outcome === 'uncertain' && !response.pending_action && await observeOutcome(action)) outcome = 'verified'
+    append(id, { role: 'assistant', text: response.answer, response })
+    if (result) outcome = operationResults[result.status] ?? 'uncertain'
+    if (!result && !approved && !response.pending_action) outcome = 'rejected'
+    if (approved && (!result || result.status === 'SUCCEEDED') && !response.pending_action) {
+      outcome = 'uncertain'
+      if (await observeOutcome(action)) outcome = 'verified'
+    }
   } catch (error) {
     if (requestOwner() === token) {
       setError(id, `${error instanceof Error ? error.message : '确认请求异常'} 请查看报名记录或核实状态。`)
     }
   } finally {
     if (requestOwner() === token) {
-      setResult(id, action, outcome)
+      setResult(id, action.operation_id, outcome)
       void refreshBusiness()
       setBusy(id, false)
     }
+  }
+}
+
+export async function recoverOperation(id: string) {
+  const token = requestOwner()
+  if (!token || useChat.getState().busy[id]) return
+  setBusy(id, true)
+  setError(id, '')
+  try {
+    const response = await operationStatus(id)
+    if (requestOwner() !== token) return
+    if (response.session_id !== id) throw new Error('操作状态的会话不匹配。')
+    displayResponse(id, response, true)
+    void refreshBusiness()
+  } catch (error) {
+    if (requestOwner() === token) setError(id, error instanceof Error ? error.message : '无法读取操作状态。')
+  } finally {
+    if (requestOwner() === token) setBusy(id, false)
   }
 }
 
@@ -215,15 +246,19 @@ export async function recheckAction(id: string, action: PendingAction) {
   const token = requestOwner()
   if (!token || state.busy[id] || session?.results[action.operation_id] !== 'uncertain') return
   setBusy(id, true)
-  setResult(id, action, 'checking')
-  let verified = false
+  setResult(id, action.operation_id, 'checking')
   try {
-    verified = await observeOutcome(action)
+    const observed = await observeOutcome(action)
+    if (requestOwner() === token) {
+      append(id, { role: 'assistant', text: observed
+        ? 'Java 报名记录已显示目标状态，本次操作结果仍待核实。'
+        : 'Java 报名记录尚未显示目标状态，本次操作结果仍待核实。' })
+    }
   } catch {
     if (requestOwner() === token) setError(id, '暂时无法读取报名状态，请稍后核实。')
   } finally {
     if (requestOwner() === token) {
-      setResult(id, action, verified ? 'verified' : 'uncertain')
+      setResult(id, action.operation_id, 'uncertain')
       void refreshBusiness()
       setBusy(id, false)
     }

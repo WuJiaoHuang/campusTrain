@@ -35,9 +35,12 @@
 | --- | --- | --- |
 | POST /agent/chat | message、session_id | answer、session_id、tool_calls、citations，可选 status、pending_action |
 | POST /agent/confirm | session_id、operation_id、approved | 同对话响应，可选 operation_result |
+| GET /agent/operation | session_id、可选 operation_id | 当前用户会话的待确认或最近操作；无匹配时仅返回说明 |
 
 `tool_calls` 含 name、args 及可选 id/type，展示模型提出的调用意图。`citations` 含 heading_path（字符串）、source_path、text、source_refs、distance。距离以原值展示。
 
 `pending_confirmation` 携带 operation_id、operation、tool_name、arguments、变更前报名和课程或报名摘要。确认可返回 `operation_result`，包含操作 ID 与持久化账本状态。前端使用 Java 报名记录核验已批准操作，并失效报名、课程和首页相关缓存。对旧版 Agent 仍可按 Java 持久化状态核验。未知结果支持只读核验，写请求仅随明确确认提交。
 
-同一浏览器会话固定使用一个 UUID。历史展示和待确认卡片保存在按用户隔离的本地缓存。退出清除本地 Token、查询缓存和会话。删除本地会话后，服务端 SQLite Checkpoint 与操作账本仍保留。已保留会话 ID 时，可在同一会话发消息触发 Agent 返回待处理卡片。丢失会话 ID 时，目前没有服务器列表用于找回。
+同一浏览器会话固定使用一个 UUID。历史展示和待确认卡片保存在按用户隔离的本地缓存。退出清除本地 Token、查询缓存和会话。删除本地会话后，服务端 SQLite Checkpoint 与操作账本仍保留。页面的「找回待确认操作」用现有 UUID 读取账本，已结束操作只展示结果。待确认操作默认在 15 分钟后过期。丢失 UUID 后无法列出原会话。
+
+账本状态包括 PREPARED、CONFIRMED、EXECUTING、SUCCEEDED、FAILED、REJECTED、EXPIRED 和 UNCERTAIN。Agent 只在收到明确拒绝时记录 FAILED。遇到写请求超时、网关 5xx 或响应无法解析时记录 UNCERTAIN，前端可另行读取 Java 当前状态，保留该操作的待核实标记。

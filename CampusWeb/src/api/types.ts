@@ -122,5 +122,8 @@ export interface AgentResponse {
   citations: Citation[]
   status?: 'pending_confirmation'
   pending_action?: PendingAction
-  operation_result?: { operation_id: string; status: 'SUCCEEDED' | 'FAILED' | 'REJECTED' | 'UNCERTAIN' | 'CONFIRMED' | 'EXECUTING' }
+  operation_result?: {
+    operation_id: string
+    status: 'PREPARED' | 'CONFIRMED' | 'EXECUTING' | 'SUCCEEDED' | 'FAILED' | 'REJECTED' | 'EXPIRED' | 'UNCERTAIN'
+  }
 }

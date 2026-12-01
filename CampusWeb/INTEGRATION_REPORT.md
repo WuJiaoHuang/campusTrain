@@ -1,5 +1,7 @@
 # CampusWeb 联调报告
 
+报名故障修复、人工确认与异常注入的后续验收见 [最终验收](FINAL_ACCEPTANCE.md)。
+
 验收日期为 2026-11-30，使用 Windows、Node.js 22、Java 17、Python 3.12 和 Playwright Chromium。联调访问开发 VM 中的 MySQL、Redis、Nacos、RabbitMQ，以及本机 Java 和 Python。所有正常业务场景均使用真实服务。
 
 最终在本机 4173 的生产构建预览完成整套验收，Playwright 7 项全部通过，用时 59.1 秒。TypeScript、ESLint、Vite 构建与独立目录的 `npm ci` 均通过。此前开发预览被 README 和报告变更触发热重载，造成对话响应中断。Vite 已调整对文档、测试与截图产物的监听范围。

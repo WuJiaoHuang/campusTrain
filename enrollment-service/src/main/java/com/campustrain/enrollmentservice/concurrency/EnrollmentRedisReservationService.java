@@ -12,12 +12,14 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
+import io.netty.buffer.ByteBufUtil;
 import lombok.extern.slf4j.Slf4j;
 import org.redisson.api.RBucket;
 import org.redisson.api.RLock;
 import org.redisson.api.RScript;
 import org.redisson.api.RSet;
 import org.redisson.api.RedissonClient;
+import org.redisson.client.codec.ByteArrayCodec;
 import org.redisson.client.codec.StringCodec;
 import org.springframework.core.io.ClassPathResource;
 import org.springframework.stereotype.Service;
@@ -125,10 +127,26 @@ public class EnrollmentRedisReservationService {
 
     private ReservationResult executeScript(String script, Long trainingId, Long userId, String action) {
         try {
-            Number result = redissonClient.getScript().eval(RScript.Mode.READ_WRITE, script, RScript.ReturnType.LONG,
+            String member = String.valueOf(userId);
+            // Initialization used plain strings, while older Lua calls used the default codec.
+            var legacy = redissonClient.getConfig().getCodec().getValueEncoder().encode(member);
+            byte[] legacyMember;
+            try {
+                legacyMember = ByteBufUtil.getBytes(legacy);
+            } finally {
+                legacy.release();
+            }
+            Number result = redissonClient.getScript(ByteArrayCodec.INSTANCE)
+                    .eval(RScript.Mode.READ_WRITE, script, RScript.ReturnType.LONG,
                     List.of(EnrollmentRedisKeys.stock(trainingId), EnrollmentRedisKeys.users(trainingId), EnrollmentRedisKeys.initialized(trainingId)),
-                    String.valueOf(userId));
-            return ReservationResult.fromCode(result);
+                    member.getBytes(StandardCharsets.UTF_8), legacyMember);
+            ReservationResult reservation = ReservationResult.fromCode(result);
+            if (reservation == ReservationResult.NOT_INITIALIZED
+                    || ("release".equals(action) && reservation != ReservationResult.SUCCESS)) {
+                log.warn("enrollment Redis reservation rejected, traceId={}, trainingId={}, action={}, result={}",
+                        UserContext.getTraceId(), trainingId, action, reservation);
+            }
+            return reservation;
         } catch (Exception e) {
             throw unavailable(trainingId, action, e);
         }

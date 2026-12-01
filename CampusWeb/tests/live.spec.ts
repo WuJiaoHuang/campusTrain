@@ -149,7 +149,7 @@ test('普通报名、MCP 查询、AI 报名和取消、刷新恢复及双击防�
     if (request.url().endsWith('/api/agent/confirm')) confirmationRequests.push(request.method())
   })
   let pending: AgentResponse | undefined
-  const askToEnroll = `请为我发起报名培训 ID ${trainingId}（${testTitle}）。请调用 create_enrollment 准备待确认报名。`
+  const askToEnroll = `请帮我报名培训 ID ${trainingId}（${testTitle}）。`
   try {
     await page.goto(`/trainings/${trainingId}`)
     await page.getByRole('button', { name: '重新报名', exact: true }).click()
@@ -183,6 +183,11 @@ test('普通报名、MCP 查询、AI 报名和取消、刷新恢复及双击防�
     expect(await target()).toMatchObject({ enrollmentId, status: 0 })
     await page.reload()
     await expect(page.getByRole('button', { name: '确认报名', exact: true })).toBeVisible()
+    const lookup = page.waitForResponse((response) => response.url().includes('/api/agent/operation?'))
+    await page.getByRole('button', { name: '找回待确认操作' }).click()
+    const recovered = await (await lookup).json() as AgentResponse
+    expect(recovered.pending_action?.operation_id).toBe(pending.pending_action?.operation_id)
+    await expect(page.getByRole('button', { name: '确认报名', exact: true })).toHaveCount(1)
     await screenshot(page, 'assistant-pending')
     const confirmed = await confirmAction(page, '确认报名', true)
     expect(confirmed.session_id).toBe(pending.session_id)
@@ -202,7 +207,7 @@ test('普通报名、MCP 查询、AI 报名和取消、刷新恢复及双击防�
     await expect(page.getByText('已报名', { exact: true })).toBeVisible()
 
     await page.getByRole('navigation', { name: '主导航' }).getByRole('link', { name: 'AI 学习助手' }).click()
-    pending = await ask(page, `请为我发起取消报名，报名记录 ID ${enrollmentId}，培训为 ${testTitle}。请调用 cancel_enrollment 准备待确认操作。`)
+    pending = await ask(page, `请帮我取消报名记录 ${enrollmentId}（${testTitle}）。`)
     expect(pending.pending_action?.operation).toBe('cancel_enrollment')
     expect(pending.session_id).toBe(confirmed.session_id)
     expect(await target()).toMatchObject({ enrollmentId, status: 1 })
@@ -219,6 +224,11 @@ test('普通报名、MCP 查询、AI 报名和取消、刷新恢复及双击防�
     await expect(page.getByText('已拒绝操作', { exact: true })).toBeVisible()
     expect(await target()).toMatchObject({ enrollmentId, status: 0 })
     pending = undefined
+    const finishedLookup = page.waitForResponse((response) => response.url().includes('/api/agent/operation?'))
+    await page.getByRole('button', { name: '找回待确认操作' }).click()
+    const finished = await (await finishedLookup).json() as AgentResponse
+    expect(finished.operation_result?.status).toBe('REJECTED')
+    expect(finished.pending_action).toBeUndefined()
     await screenshot(page, 'assistant-result')
   } finally {
     if (pending?.pending_action) {

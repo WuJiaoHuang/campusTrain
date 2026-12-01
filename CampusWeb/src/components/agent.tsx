@@ -1,7 +1,7 @@
 import { lazy, Suspense, useEffect, useRef, useState, type FormEvent } from 'react'
 import { ArrowUp, BookOpen, CircleCheck, FileText, History, LoaderCircle, Pencil, Plus, ShieldCheck, Sparkles, Trash2, Wrench } from 'lucide-react'
 import type { AgentResponse, PendingAction } from '../api/types'
-import { deleteSession, newSession, pendingAction, recheckAction, renameSession, resolveAction, selectSession, sendMessage, setDraft, useChat, type Message, type Session } from '../stores/chat'
+import { deleteSession, newSession, pendingAction, recheckAction, recoverOperation, renameSession, resolveAction, selectSession, sendMessage, setDraft, useChat, type Message, type Session } from '../stores/chat'
 import { Badge, Button, ConfirmDialog, Notice } from './ui'
 
 const prompts = [
@@ -20,8 +20,8 @@ const toolNames: Record<string, string> = {
   create_enrollment: '申请创建报名', cancel_enrollment: '申请取消报名',
 }
 const outcomes = {
-  submitting: '正在提交决定…', checking: '正在核实…', verified: '业务状态已核实',
-  rejected: '已拒绝操作', failed: '操作执行失败', uncertain: '操作结果待核实',
+  submitting: '正在执行', executing: '正在执行', checking: '正在核实…', verified: '业务状态已核实',
+  rejected: '已拒绝操作', failed: '操作执行失败', expired: '确认已过期', uncertain: '操作结果待核实',
 }
 
 function localSource(path: string) {
@@ -167,8 +167,8 @@ export function ChatPanel({ compact = false }: { compact?: boolean }) {
           <Button type="submit" className="icon primary" aria-label="发送消息" disabled={waiting || Boolean(pending) || !draft.trim()}><ArrowUp size={20} /></Button>
         </div>
         <div className="composer-meta"><span>Enter 发送 · Shift + Enter 换行</span>
-          {active && !pending && <Button className="text-button" disabled={waiting} onClick={() => {
-            void sendMessage(active, '请检查本会话是否有待确认操作。如无待确认操作，请告知当前状态。', true)
+          {active && <Button className="text-button" disabled={waiting} onClick={() => {
+            void recoverOperation(active)
           }}>找回待确认操作</Button>}
         </div>
       </form>
