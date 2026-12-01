@@ -13,6 +13,8 @@ const learningId = Number(process.env.CAMPUS_WEB_TEST_LEARNING_ID)
 const videoId = Number(process.env.CAMPUS_WEB_TEST_VIDEO_LESSON_ID)
 const shots = process.env.CAMPUS_WEB_SCREENSHOTS
 const testTitle = process.env.CAMPUS_WEB_TEST_TRAINING_TITLE
+const recoverySession = process.env.CAMPUS_WEB_TEST_RECOVERY_SESSION
+const recoveryOperation = process.env.CAMPUS_WEB_TEST_RECOVERY_OPERATION
 const chatTimeout = 100_000
 
 async function screenshot(page: Page, name: string) {
@@ -63,6 +65,94 @@ async function confirmAction(page: Page, name: string, double = false) {
   expect(response.ok()).toBeTruthy()
   return await response.json() as AgentResponse
 }
+
+async function openSessionWithoutHistory(page: Page, sessionId: string) {
+  await page.evaluate((id) => {
+    const auth = JSON.parse(sessionStorage.getItem('campusweb.auth')!)
+    localStorage.setItem(`campusweb.chat.${auth.state.login.userId}`, JSON.stringify({
+      active: id, sessions: [{ id, title: '断点恢复验收', messages: [], results: {} }],
+    }))
+  }, sessionId)
+  await page.goto('/assistant')
+}
+
+test('恢复卡片只允许 CONFIRMED 继续，执行中、待核实和终态均不可写入', async ({ page }) => {
+  test.skip(!username || !password, '需要测试账号登录页面')
+  await login(page, username!, password!)
+  const sessionId = 'browser-recovery-state-fixture'
+  const operationId = 'browser-state-operation'
+  const transitions = [
+    ['EXECUTING', '正在执行'], ['UNCERTAIN', '操作结果待核实'],
+    ['SUCCEEDED', '业务状态已核实'], ['FAILED', '操作执行失败'],
+    ['REJECTED', '已拒绝操作'], ['EXPIRED', '确认已过期'],
+  ]
+  let status = 'CONFIRMED'
+  await page.route('**/api/agent/operation?**', (route) => route.fulfill({ json: {
+    session_id: sessionId, answer: '状态回归测试', tool_calls: [], citations: [],
+    operation_result: { operation_id: operationId, status },
+    ...(status === 'CONFIRMED' ? { pending_action: {
+      operation_id: operationId, status, operation: 'create_enrollment',
+      training_id: 7, training: { title: '恢复卡片样例' }, before_enrollment: null,
+      arguments: { training_id: 7 },
+    }} : {}),
+  } }))
+  await openSessionWithoutHistory(page, sessionId)
+  const lookup = page.getByRole('button', { name: '找回待确认操作' })
+  const card = page.getByLabel('操作确认')
+  await lookup.click()
+  await expect(card.getByRole('button', { name: '继续执行' })).toBeEnabled()
+  await expect(card.getByRole('button', { name: '拒绝操作' })).toHaveCount(0)
+  await lookup.click()
+  await expect(page.getByText('状态回归测试', { exact: true })).toHaveCount(2)
+  await expect(card).toHaveCount(1)
+  for (const [next, label] of transitions) {
+    status = next
+    await lookup.click()
+    await expect(card).toContainText(label)
+    await expect(card.getByRole('button', { name: /继续执行|确认报名|确认取消|拒绝操作/ })).toHaveCount(0)
+    await expect(card.getByRole('button', { name: '核实报名状态' })).toHaveCount(status === 'UNCERTAIN' ? 1 : 0)
+  }
+})
+
+test('真实进程重启后从浏览器找回 CONFIRMED 并只继续写入一次', async ({ page, request }) => {
+  test.skip(!username || !password || !trainingId || !recoverySession || !recoveryOperation,
+    '先用独立 Agent 在确认入账后中断，并提供会话和操作 ID')
+  const headers = await login(page, username!, password!)
+  const target = async () => (await records(request, headers)).find((row) => row.trainingId === trainingId)
+  const baseline = await target()
+  expect(baseline?.status).toBe(0)
+  const sent: unknown[] = []
+  page.on('request', (event) => {
+    if (event.url().endsWith('/api/agent/confirm')) sent.push(event.postDataJSON())
+  })
+  try {
+    await openSessionWithoutHistory(page, recoverySession!)
+    const card = page.getByLabel('操作确认')
+    await expect(card).toHaveCount(0)
+    for (let count = 1; count <= 2; count++) {
+      await page.getByRole('button', { name: '找回待确认操作' }).click()
+      await expect(page.getByRole('button', { name: '找回待确认操作' })).toBeEnabled()
+      await expect(card.getByRole('button', { name: '继续执行' })).toBeVisible()
+      await expect(card).toHaveCount(1)
+    }
+    await expect(card.getByRole('button', { name: '拒绝操作' })).toHaveCount(0)
+    const result = await confirmAction(page, '继续执行', true)
+    const payload = { session_id: recoverySession, operation_id: recoveryOperation, approved: true }
+    expect(sent).toEqual([payload])
+    expect(result.operation_result).toEqual({ operation_id: recoveryOperation, status: 'SUCCEEDED' })
+    await expect(card.getByText('业务状态已核实', { exact: true })).toBeVisible()
+    await expect(card.getByRole('button')).toHaveCount(0)
+    expect(await target()).toMatchObject({ enrollmentId: baseline!.enrollmentId, status: 1 })
+    const duplicate = await request.post('/api/agent/confirm', { headers, data: payload })
+    expect(duplicate.status()).toBe(409)
+  } finally {
+    if ((await target())?.status === 1) {
+      const cleaned = await request.post(`/api/campus/enrollment/cancel/${baseline!.enrollmentId}`, { headers })
+      expect((await cleaned.json()).code).toBe(200)
+    }
+    expect((await target())?.status).toBe(0)
+  }
+})
 
 test('真实 Gateway 页面、搜索、课程目录、学习进度及移动端', async ({ page }) => {
   test.skip(!username || !password || !testTitle, '需要真实开发学生账号和测试课程名称')

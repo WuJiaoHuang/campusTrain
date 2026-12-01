@@ -44,3 +44,5 @@
 同一浏览器会话固定使用一个 UUID。历史展示和待确认卡片保存在按用户隔离的本地缓存。退出清除本地 Token、查询缓存和会话。删除本地会话后，服务端 SQLite Checkpoint 与操作账本仍保留。页面的「找回待确认操作」用现有 UUID 读取账本，已结束操作只展示结果。待确认操作默认在 15 分钟后过期。丢失 UUID 后无法列出原会话。
 
 账本状态包括 PREPARED、CONFIRMED、EXECUTING、SUCCEEDED、FAILED、REJECTED、EXPIRED 和 UNCERTAIN。Agent 只在收到明确拒绝时记录 FAILED。遇到写请求超时、网关 5xx 或响应无法解析时记录 UNCERTAIN，前端可另行读取 Java 当前状态，保留该操作的待核实标记。
+
+查询到 CONFIRMED 时，响应通过 `pending_action` 返回原操作摘要，卡片只允许「继续执行」。页面使用原会话和操作 ID，传 `approved=true` 调用现有确认接口。EXECUTING 与终态不返回可执行摘要，原 checkpoint 与账本校验仍由 Agent 完成。

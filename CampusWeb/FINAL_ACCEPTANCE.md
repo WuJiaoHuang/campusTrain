@@ -48,4 +48,28 @@ Redis 初始化通过 StringCodec 写入普通字符串用户 ID。旧 Lua 调�
 - CampusAgent Ruff 通过，pytest 49 项通过，包含真实 Gateway 读接口。
 - 前端 TypeScript、ESLint 和生产构建通过。对本机生产预览执行 Playwright，7 项全部通过，用时 50.7 秒。
 - 本次使用虚拟机开发数据，没有验证线上部署或 Redis/MySQL 跨系统的所有故障时序。新实例兼容旧 Redis 数据，发布时应统一替换报名服务实例，因为旧实例仍不能识别新实例写入的普通字符串成员。
-- 确认刚写入账本、进程随即退出的断点没有在本期实测。执行中或待核实的卡片不提供重复提交入口。
+
+## 封版复验：CONFIRMED 断点恢复
+
+| 文件 | 修改与原因 |
+| --- | --- |
+| CampusAgent `agent/service.py` | 状态查询与会话回复在 CONFIRMED 时返回原操作摘要。只有 PREPARED 仍带 `pending_confirmation`。恢复沿用已有确认入口和原 checkpoint。 |
+| CampusAgent `agent/actions.py` | checkpoint 不匹配时，只将仍处于读取时状态的 PREPARED 或 CONFIRMED 原子标记为 UNCERTAIN，避免覆盖并发请求已经推进的状态。 |
+| CampusWeb `src/stores/chat.ts`、`components/agent.tsx` | 分开显示 CONFIRMED 与 EXECUTING。无本地卡片时从摘要恢复，有卡片时按操作 ID 去重。CONFIRMED 仅显示「继续执行」，复用原请求防重与业务刷新。 |
+| CampusAgent `tests/test_stage7_workflow.py`、CampusWeb `tests/live.spec.ts` | 覆盖断点重启、重复恢复、缺失或不同 checkpoint、跨用户和跨会话拒绝、无本地卡片恢复以及各状态可操作性。 |
+
+恢复链路为「找回待确认操作」→ `GET /agent/operation` → Agent 校验 JWT 和会话归属，返回 CONFIRMED 及原操作摘要 → 浏览器点击「继续执行」，以原 `session_id`、`operation_id` 和 `approved=true` 提交 `POST /agent/confirm` → Agent 校验账本状态和原 checkpoint → LangGraph 以 `Command(resume=...)` 恢复 → SQLite 原子转换 CONFIRMED → EXECUTING → MCP 用原参数经 Gateway 调用 Enrollment Service → Java 写入 → Agent 查回报名状态，持久化结果 → CampusWeb 刷新业务数据。
+
+### 真实断点证据
+
+使用专用培训 199001、报名记录 7634。真实 Agent 生成操作 `a2b58603-5c22-4e8b-8277-5be7127e8a52` 后，通过一次性故障注入在账本确认提交后、调用 LangGraph 之前退出进程。退出时 SQLite 为 CONFIRMED、未记录结果，Gateway 回查为 status=0。正常进程使用原 SQLite 文件重启，浏览器只保留会话 ID。两次找回均只显示一张卡片，双击「继续执行」只发送一次 POST，追加一次相同的 API 请求返回 409。
+
+按操作 ID 核对应答日志，真实写工具分派 **1 次**。Gateway 回查原记录进入 status=1，SQLite 记为 **SUCCEEDED** 且核验成功。验收结束将记录恢复为 status=0。跨用户和跨会话恢复请求均返回 401，尝试拒绝已确认操作返回 409。
+
+### 测试与边界
+
+- Ruff 和 pytest 全量通过，共 51 项。用独立 SQLite 模拟确认提交后中断，并发恢复只有一次写工具调用。缺失或指向不同操作的 checkpoint 均进入 UNCERTAIN，写工具调用次数为 0。
+- TypeScript、ESLint、Vite 生产构建通过。Playwright 9 项全部通过，用时 51.3 秒。浏览器状态矩阵替换了状态查询响应，仅验证界面。真实进程重启用例以及正常报名、取消、拒绝使用实际后端。
+- 独立 Auth 服务签发真实 5 秒 JWT，Gateway 在到期前返回 200，到期后 Gateway 和 Agent 确认接口均返回 401。
+- 独立 Agent 和定向代理复验异常。确认过期返回 EXPIRED、写请求 0 次。Gateway 503 后为 UNCERTAIN，Java 状态保持为 0。真实 Gateway 先完成写入，代理再扣住响应，期间查到 EXECUTING 且无操作摘要。约 11.6 秒后为 UNCERTAIN，Java 状态为 1，重复确认返回 409，测试记录最终恢复为 0。
+- 真实断点验收采用单个 Agent 实例重启，未在多实例同时写入同一个 LangGraph checkpoint 的部署拓扑下实测。真实进程断点使用报名操作，取消报名覆盖正常回归。线上部署范围维持前述边界。

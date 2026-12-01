@@ -1,7 +1,7 @@
 import { lazy, Suspense, useEffect, useRef, useState, type FormEvent } from 'react'
 import { ArrowUp, BookOpen, CircleCheck, FileText, History, LoaderCircle, Pencil, Plus, ShieldCheck, Sparkles, Trash2, Wrench } from 'lucide-react'
 import type { AgentResponse, PendingAction } from '../api/types'
-import { deleteSession, newSession, pendingAction, recheckAction, recoverOperation, renameSession, resolveAction, selectSession, sendMessage, setDraft, useChat, type Message, type Session } from '../stores/chat'
+import { actionState, deleteSession, newSession, pendingAction, recheckAction, recoverOperation, renameSession, resolveAction, selectSession, sendMessage, setDraft, useChat, type Message, type Session } from '../stores/chat'
 import { Badge, Button, ConfirmDialog, Notice } from './ui'
 
 const prompts = [
@@ -21,6 +21,7 @@ const toolNames: Record<string, string> = {
 }
 const outcomes = {
   submitting: '正在执行', executing: '正在执行', checking: '正在核实…', verified: '业务状态已核实',
+  confirmed: '已确认，等待恢复',
   rejected: '已拒绝操作', failed: '操作执行失败', expired: '确认已过期', uncertain: '操作结果待核实',
 }
 
@@ -48,7 +49,7 @@ function ResponseDetails({ response }: { response: AgentResponse }) {
 
 function PendingActionCard({ session, action, busy }: { session: Session; action: PendingAction; busy: boolean }) {
   const creating = action.operation === 'create_enrollment'
-  const state = session.results[action.operation_id]
+  const state = actionState(session, action)
   const trainingId = creating ? action.training_id : action.enrollment.trainingId
   const title = creating ? action.training.title : action.enrollment.trainingTitle ?? `培训 #${trainingId}`
   const before = action.before_enrollment
@@ -63,8 +64,11 @@ function PendingActionCard({ session, action, busy }: { session: Session; action
       <div><dt>变更前</dt><dd>{before ? before.status === 1 ? '有效报名' : '已取消' : '暂无报名'}</dd></div>
     </dl>
     {!state && <div className="actions">
-      <Button disabled={busy || action.status === 'CONFIRMED'} onClick={() => void resolveAction(session.id, action, false)}>拒绝操作</Button>
+      <Button disabled={busy} onClick={() => void resolveAction(session.id, action, false)}>拒绝操作</Button>
       <Button className="primary" disabled={busy} onClick={() => void resolveAction(session.id, action, true)}>{creating ? '确认报名' : '确认取消'}</Button>
+    </div>}
+    {state === 'confirmed' && <div className="actions">
+      <Button className="primary" disabled={busy} onClick={() => void resolveAction(session.id, action, true)}>继续执行</Button>
     </div>}
     {state === 'uncertain' && <div className="actions">
       <Button onClick={() => void recheckAction(session.id, action)}>核实报名状态</Button>
@@ -75,7 +79,7 @@ function PendingActionCard({ session, action, busy }: { session: Session; action
 
 function ChatMessage({ message, session, busy }: { message: Message; session: Session; busy: boolean }) {
   const response = message.response
-  const action = response?.status === 'pending_confirmation' ? response.pending_action : undefined
+  const action = response?.pending_action
   if (message.role === 'user') return <article className="chat-message user"><p>{message.text}</p></article>
   return <article className="chat-message assistant">
     <div className="assistant-name"><Sparkles size={15} /> CampusTrain 助手</div>

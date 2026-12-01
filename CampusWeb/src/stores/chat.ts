@@ -5,9 +5,9 @@ import type { AgentResponse, PendingAction } from '../api/types'
 import { refreshBusiness } from '../lib/query'
 import { useAuth } from './auth'
 
-type Result = 'submitting' | 'checking' | 'executing' | 'verified' | 'rejected' | 'failed' | 'expired' | 'uncertain'
+type Result = 'submitting' | 'checking' | 'confirmed' | 'executing' | 'verified' | 'rejected' | 'failed' | 'expired' | 'uncertain'
 const operationResults: Partial<Record<NonNullable<AgentResponse['operation_result']>['status'], Result>> = {
-  CONFIRMED: 'executing', EXECUTING: 'executing', SUCCEEDED: 'verified',
+  CONFIRMED: 'confirmed', EXECUTING: 'executing', SUCCEEDED: 'verified',
   FAILED: 'failed', REJECTED: 'rejected', EXPIRED: 'expired', UNCERTAIN: 'uncertain',
 }
 export interface Message {
@@ -134,11 +134,17 @@ function setResult(id: string, operationId: string, result?: Result) {
 function requestOwner() {
   return useAuth.getState().login?.token
 }
+export function actionState(session: Session, action: PendingAction) {
+  return session.results[action.operation_id] ?? (action.status && operationResults[action.status])
+}
+
 export function pendingAction(session: Session | undefined) {
-  return session?.messages.findLast((message) =>
-    message.response?.status === 'pending_confirmation' && message.response.pending_action
-    && !session.results[message.response.pending_action.operation_id],
-  )?.response?.pending_action
+  return session?.messages.findLast((message) => {
+    const action = message.response?.pending_action
+    if (!action) return false
+    const state = actionState(session, action)
+    return state === undefined || state === 'confirmed'
+  })?.response?.pending_action
 }
 
 function displayResponse(id: string, response: AgentResponse, recovered = false) {
@@ -192,6 +198,7 @@ export async function resolveAction(id: string, action: PendingAction, approved:
   const session = sessions.find((item) => item.id === id)
   const token = requestOwner()
   if (!token || !session || busy[id] || pendingAction(session)?.operation_id !== action.operation_id) return
+  if (!approved && actionState(session, action) === 'confirmed') return
   setBusy(id, true)
   setResult(id, action.operation_id, 'submitting')
   setError(id, '')
